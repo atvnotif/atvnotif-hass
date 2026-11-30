@@ -1,7 +1,11 @@
 import os
 import json
 import httpx
+from typing import Union
+
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from .enums import Position, Priority
 
 class ATVNotifier:
     """Client class to communicate and send encrypted notifications to Android TV Notifier."""
@@ -94,8 +98,8 @@ class ATVNotifier:
         title: str = None,
         sender: str = "Home Assistant",
         duration: int = 5,
-        position: int = 0,
-        priority: int = 1,
+        position: Union[Position, int] = Position.TOP_RIGHT,
+        priority: Union[Priority, int] = Priority.DEFAULT,
         bg_color: int = None,
         title_color: int = None,
         msg_color: int = None,
@@ -113,8 +117,8 @@ class ATVNotifier:
             "msg": message,
             "src": sender,
             "duration": duration,
-            "position": position,
-            "prio": priority,
+            "position": int(Position(int(position))),
+            "prio": int(Priority(int(priority))),
             "interact": interact,
             "notifSound": notif_sound,
             "wakeup": wakeup,
