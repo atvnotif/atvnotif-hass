@@ -15,6 +15,7 @@ from .const import (
     CONF_PAIRING_CODE,
     CONF_ENABLE_APP_LAUNCHER,
     CONF_ENABLE_NOTIFY_ENTITY,
+    normalize_pairing_code,
 )
 
 try:
@@ -52,6 +53,16 @@ def _get_platforms(entry: ConfigEntry) -> list:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Android TV Notifier from a config entry."""
+    # Migrate hostname-based (or missing) unique_ids to the pairing UUID, the
+    # only identifier that survives mDNS renames and is unique per device.
+    code = normalize_pairing_code(entry.data.get(CONF_PAIRING_CODE))
+    if code and entry.unique_id != code and not any(
+        other.unique_id == code
+        for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id
+    ):
+        hass.config_entries.async_update_entry(entry, unique_id=code)
+
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = entry.data
 

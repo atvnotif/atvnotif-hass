@@ -3,6 +3,7 @@ import httpx
 import logging
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import AbortFlow
 import homeassistant.helpers.config_validation as cv
 
 from .const import (
@@ -13,6 +14,7 @@ from .const import (
     DEFAULT_PORT,
     CONF_ENABLE_APP_LAUNCHER,
     CONF_ENABLE_NOTIFY_ENTITY,
+    normalize_pairing_code,
 )
 try:
     from .atvnotif.discover import decode_base58_uuid
@@ -63,6 +65,7 @@ class ATVNotifConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         if not ip:
                             errors["base"] = "missing_ip"
                         else:
+                            await self._async_claim(pairing_code, ip, int(port))
                             return self.async_create_entry(
                                 title=f"{name} ({ip})",
                                 data={
@@ -83,6 +86,11 @@ class ATVNotifConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 elif not user_input[CONF_PAIRING_CODE]:
                     errors["base"] = "invalid_pairing_code"
                 else:
+                    await self._async_claim(
+                        user_input[CONF_PAIRING_CODE],
+                        user_input[CONF_IP_ADDRESS],
+                        user_input[CONF_PORT],
+                    )
                     return self.async_create_entry(
                         title=f"Android TV Notifier ({user_input[CONF_IP_ADDRESS]})",
                         data={
@@ -105,18 +113,43 @@ class ATVNotifConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="user", data_schema=data_schema, errors=errors
         )
 
+    async def _async_claim(self, pairing_code, ip, port):
+        """Use the device's pairing UUID as unique_id and stop on a duplicate.
+
+        The mDNS hostname is not usable: Android TV boxes commonly advertise the
+        generic ``Android.local.``, so every box would share one id.
+        """
+        unique_id = normalize_pairing_code(pairing_code) or ip
+        await self.async_set_unique_id(unique_id)
+        self._abort_if_unique_id_configured(
+            updates={CONF_IP_ADDRESS: ip, CONF_PORT: port}
+        )
+        # Older entries carry no id or the mDNS hostname, which changes when the
+        # box renames itself (Android.local. -> Android-2.local.). Match them by
+        # pairing code or address, adopt them and refresh their address.
+        for entry in self._async_current_entries(include_ignore=False):
+            if entry.unique_id and entry.unique_id == normalize_pairing_code(
+                entry.data.get(CONF_PAIRING_CODE)
+            ):
+                continue
+            same_code = normalize_pairing_code(entry.data.get(CONF_PAIRING_CODE)) == unique_id
+            if same_code or entry.data.get(CONF_IP_ADDRESS) == ip:
+                self.hass.config_entries.async_update_entry(
+                    entry,
+                    unique_id=unique_id if same_code else entry.unique_id,
+                    data={**entry.data, CONF_IP_ADDRESS: ip, CONF_PORT: port},
+                )
+                raise AbortFlow("already_configured")
+
     async def async_step_zeroconf(self, discovery_info):
         """Handle zeroconf discovery."""
-        await self.async_set_unique_id(discovery_info.hostname)
-        self._abort_if_unique_id_configured()
-
         self.discovered_ip = discovery_info.host
         raw_port = discovery_info.port or 0
         self.discovered_port = raw_port if raw_port > 1024 else DEFAULT_PORT
         self.discovered_name = discovery_info.properties.get("n", "Android TV")
         self.discovered_app_version = discovery_info.properties.get("v")
 
-        # Try to extract the base58 pairing key from mDNS attributes
+        # The base58 "i" attribute is the device's pairing UUID.
         base58_code = discovery_info.properties.get("i")
         self.discovered_pairing_code = None
         if base58_code:
@@ -124,6 +157,10 @@ class ATVNotifConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self.discovered_pairing_code = decode_base58_uuid(base58_code)
             except Exception:
                 pass
+
+        await self._async_claim(
+            self.discovered_pairing_code, self.discovered_ip, self.discovered_port
+        )
 
         self.context["title_placeholders"] = {"name": self.discovered_name}
         return await self.async_step_zeroconf_confirm()
@@ -137,6 +174,9 @@ class ATVNotifConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not pairing_code:
                 errors["base"] = "invalid_pairing_code"
             else:
+                await self._async_claim(
+                    pairing_code, self.discovered_ip, self.discovered_port
+                )
                 return self.async_create_entry(
                     title=f"{self.discovered_name} ({self.discovered_ip})",
                     data={
